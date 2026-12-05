@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 const { Preference, Payment } = require("mercadopago");
 const mpClient = require("../utils/mercadoPago");
@@ -7,9 +8,15 @@ const verifyMpSignature = require("../utils/verifyMpSignature");
 const { sendError } = require("../middleware/errorHandler");
 const { sendOrderConfirmationEmail } = require("../utils/sendOrderEmail");
 
+// Quanto tempo o QR Code do Pix fica válido
+const PIX_EXPIRATION_MINUTES = 30;
+
+// Status de um pedido que já foi pago (o admin vai avançando depois do "pago")
+const PAID_STATUSES = ["pago", "separacao", "rota_entrega", "enviado", "entregue"];
+
 async function sendConfirmationOnce(orderId) {
   const claimed = await Order.findOneAndUpdate(
-    { _id: orderId, status: "pago", confirmationEmailSentAt: null },
+    { _id: orderId, status: { $in: PAID_STATUSES }, confirmationEmailSentAt: null },
     { confirmationEmailSentAt: new Date() },
     { new: true }
   );
@@ -72,7 +79,15 @@ async function processPaymentById(dataId) {
   const newStatus = statusMap[mpStatus] || "pendente";
   const paymentId = String(dataId);
 
-  if (newStatus === "pago" || mpStatus === "refunded" || mpStatus === "charged_back") {
+  if (newStatus === "pago") {
+    // Só promove para "pago" quem ainda está pendente/cancelado. Um aviso repetido do
+    // Mercado Pago (ou a consulta do Pix) não pode voltar um pedido que o admin já
+    // avançou para separação, rota de entrega ou entregue.
+    await Order.updateOne(
+      { _id: order._id, status: { $in: ["pendente", "cancelado"] } },
+      { status: "pago", paymentId }
+    );
+  } else if (mpStatus === "refunded" || mpStatus === "charged_back") {
     await Order.updateOne({ _id: order._id }, { status: newStatus, paymentId });
   } else {
     await Order.updateOne(
@@ -148,6 +163,115 @@ module.exports = {
       });
     } catch (error) {
       sendError(res, error, "Erro ao criar a preferência de pagamento.", { exposeDetails: true });
+    }
+  },
+
+  // POST /api/payments/pix — gera um Pix (QR Code + copia e cola) para o pedido
+  async createPix(req, res) {
+    const { orderId } = req.body;
+
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId)) {
+      return res.status(400).json({ error: "Informe um orderId válido." });
+    }
+
+    try {
+      const order = await Order.findOne({ _id: orderId, user: req.user._id });
+      if (!order) {
+        return res.status(404).json({ error: "Pedido não encontrado." });
+      }
+
+      if (order.status !== "pendente") {
+        return res.status(400).json({ error: "Esse pedido não está mais aguardando pagamento." });
+      }
+
+      // O Pix exige o e-mail do pagador
+      let payerEmail = req.user.email;
+      if (!payerEmail) {
+        const u = await User.findById(req.user._id).select("email");
+        payerEmail = u?.email;
+      }
+      if (!payerEmail) {
+        return res.status(400).json({ error: "Não foi possível identificar o e-mail do pagador." });
+      }
+
+      const backendUrl = (process.env.BACKEND_URL || "").trim().replace(/\/$/, "");
+      const shortId = order._id.toString().slice(-6).toUpperCase();
+
+      // Formato com offset (+00:00), que o Mercado Pago aceita em date_of_expiration
+      const expiration = new Date(Date.now() + PIX_EXPIRATION_MINUTES * 60 * 1000)
+        .toISOString()
+        .replace("Z", "+00:00");
+
+      const body = {
+        transaction_amount: Number(Number(order.total).toFixed(2)),
+        description: `Pedido #${shortId} - PixelTech`,
+        payment_method_id: "pix",
+        external_reference: order._id.toString(),
+        date_of_expiration: expiration,
+        payer: { email: payerEmail },
+      };
+
+      // O webhook só funciona com HTTPS público (no localhost o front consulta o status)
+      if (backendUrl.startsWith("https://")) {
+        body.notification_url = `${backendUrl}/api/payments/webhook`;
+      }
+
+      const payment = new Payment(mpClient);
+      const result = await payment.create({
+        body,
+        requestOptions: { idempotencyKey: crypto.randomUUID() },
+      });
+
+      const data = result.point_of_interaction?.transaction_data;
+      if (!data?.qr_code) {
+        console.error("Resposta do Mercado Pago sem qr_code:", JSON.stringify(result));
+        return res.status(502).json({ error: "O Mercado Pago não devolveu o QR Code do Pix." });
+      }
+
+      // Guarda o id do pagamento no pedido (o status/webhook usa isso depois)
+      await Order.updateOne({ _id: order._id, status: "pendente" }, { paymentId: String(result.id) });
+
+      res.status(200).json({
+        paymentId: String(result.id),
+        qrCode: data.qr_code, // texto "copia e cola"
+        qrCodeBase64: data.qr_code_base64, // imagem PNG em base64
+        ticketUrl: data.ticket_url,
+        expiresAt: result.date_of_expiration || expiration,
+        total: order.total,
+      });
+    } catch (error) {
+      sendError(res, error, "Erro ao gerar o Pix.", { exposeDetails: true });
+    }
+  },
+
+  // GET /api/payments/pix/:orderId/status — o front consulta até o pedido virar "pago"
+  async pixStatus(req, res) {
+    const { orderId } = req.params;
+
+    if (!mongoose.isValidObjectId(orderId)) {
+      return res.status(400).json({ error: "Pedido inválido." });
+    }
+
+    try {
+      // Só o dono do pedido consegue consultar
+      const order = await Order.findOne({ _id: orderId, user: req.user._id }).select("status paymentId");
+      if (!order) {
+        return res.status(404).json({ error: "Pedido não encontrado." });
+      }
+
+      // Ainda pendente? Pergunta direto ao Mercado Pago (cobre o caso do webhook não chegar)
+      if (order.status === "pendente" && order.paymentId) {
+        try {
+          const updated = await processPaymentById(order.paymentId);
+          if (updated) return res.json({ status: updated.status });
+        } catch (err) {
+          console.warn(`Não consegui atualizar o Pix do pedido ${orderId}:`, err.message);
+        }
+      }
+
+      res.json({ status: order.status });
+    } catch (error) {
+      sendError(res, error, "Não foi possível consultar o pagamento.");
     }
   },
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ChevronLeft, Lock, Mail } from "lucide-react";
 import Logo from "../components/Logo";
 
-const API_URL = "https://pixeltech-obxa.onrender.com/api";
+const API_URL = import.meta.env.VITE_API_URL || "https://pixeltech-obxa.onrender.com/api";
 
 export default function LoginScreen({ onBack, onLogin, onGoToRegister, externalError }) {
   const [email, setEmail] = useState("");
@@ -27,8 +27,18 @@ export default function LoginScreen({ onBack, onLogin, onGoToRegister, externalE
       }
 
       localStorage.setItem("pixeltech_token", data.token);
-      localStorage.setItem("pixeltech_user", JSON.stringify({ name: data.name, email: data.email }));
-      onLogin();
+      localStorage.setItem(
+        "pixeltech_user",
+        JSON.stringify({
+          name: data.name,
+          email: data.email,
+          address: data.address,
+          emailVerified: data.emailVerified,
+          isAdmin: Boolean(data.isAdmin),
+        })
+      );
+      // Passa os dados pro app decidir o destino (cliente, admin ou pagamento)
+      onLogin(data);
     } catch (err) {
       setError("Não foi possível conectar ao servidor.");
     } finally {
@@ -51,8 +61,8 @@ export default function LoginScreen({ onBack, onLogin, onGoToRegister, externalE
         <div className="login-icon">
           <Lock size={22} color="white" />
         </div>
-        <h2 className="login-title">Entre para finalizar sua compra</h2>
-        <p className="login-sub">Precisamos confirmar quem é você antes de fechar o pedido.</p>
+        <h2 className="login-title">Entre na sua conta</h2>
+        <p className="login-sub">Use seu e-mail e senha para continuar.</p>
 
         <div className="field">
           <Mail size={16} className="field-icon" />
@@ -71,6 +81,7 @@ export default function LoginScreen({ onBack, onLogin, onGoToRegister, externalE
             placeholder="Senha"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && email && password && !loading && handleLogin()}
           />
         </div>
 
@@ -82,7 +93,7 @@ export default function LoginScreen({ onBack, onLogin, onGoToRegister, externalE
           onClick={handleLogin}
           disabled={!email || !password || loading}
         >
-          {loading ? "Entrando..." : "Entrar e continuar"}
+          {loading ? "Entrando..." : "Entrar"}
         </button>
 
         <p className="login-alt">

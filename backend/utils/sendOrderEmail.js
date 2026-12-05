@@ -1,12 +1,12 @@
-const nodemailer = require("nodemailer");
+// Versão do seu sendOrderEmail.js com o MESMO visual de email, mas enviando pela API do
+// Brevo (HTTPS) em vez do Nodemailer/Gmail, e com o comprovante em PDF anexado.
+// Motivo: o plano grátis do Render bloqueia SMTP (portas 25/465/587), então o
+// transporter do Gmail dá timeout em produção.
+//
+// Exports mantidos: sendOrderConfirmationEmail e buildOrderEmail.
 
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
+const { sendEmail } = require("../services/emailService");
+const { buildReceiptPdf } = require("../services/receiptPdf");
 
 // Nome, endereço e nome dos produtos vêm do que o usuário digitou/enviou,
 // então precisam ser "escapados" antes de entrar no HTML do e-mail.
@@ -41,7 +41,8 @@ function formatAddress(address) {
 }
 
 // Monta assunto, HTML e texto simples do e-mail. Não envia nada (dá pra testar sozinho).
-function buildOrderEmail(order, user) {
+// hasPdf (opcional): quando true, o email avisa que o comprovante em PDF está anexado.
+function buildOrderEmail(order, user, hasPdf = false) {
   const orderNumber = order._id.toString().slice(-6).toUpperCase();
   const firstName = String(user.name || "").trim().split(" ")[0] || "cliente";
   const address = formatAddress(order.address);
@@ -67,6 +68,13 @@ function buildOrderEmail(order, user) {
       <p style="margin: 0; font-size: 14px; color: #55525E; line-height: 1.5;">${escapeHtml(address).replace(/\n/g, "<br />")}</p>`
     : "";
 
+  const pdfHtml = hasPdf
+    ? `
+      <div style="margin-top: 24px; padding: 12px 16px; background: #F0EEFF; border-radius: 10px; font-size: 13px; color: #1C1B22;">
+        O comprovante da compra em <strong>PDF</strong> está anexado a este e-mail.
+      </div>`
+    : "";
+
   const html = `
     <div style="font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px;">
       <h2 style="margin: 0 0 8px; color: #1C1B22;">Pagamento confirmado!</h2>
@@ -88,6 +96,7 @@ function buildOrderEmail(order, user) {
         </tr>
       </table>
       ${addressHtml}
+      ${pdfHtml}
 
       <p style="margin: 28px 0 0; color: #8B8894; font-size: 12px;">
         Guarde este e-mail como comprovante. Se você não fez essa compra, responda esta mensagem.
@@ -102,6 +111,7 @@ function buildOrderEmail(order, user) {
     ...order.items.map((i) => `- ${i.name}: ${i.qty} x ${formatBRL(i.price)} = ${formatBRL(i.price * i.qty)}`),
     `Total: ${formatBRL(order.total)}`,
     ...(address ? ["", "Endereço de entrega:", address] : []),
+    ...(hasPdf ? ["", "O comprovante em PDF está anexado a este e-mail."] : []),
   ];
 
   return {
@@ -111,15 +121,37 @@ function buildOrderEmail(order, user) {
   };
 }
 
+// Se o ENVIO falhar, esta função lança o erro (o sendConfirmationOnce do paymentController
+// então libera a trava e tenta de novo no próximo aviso do Mercado Pago).
+// Se só o PDF falhar, o email sai normalmente, sem anexo.
 async function sendOrderConfirmationEmail(order, user) {
-  const { subject, html, text } = buildOrderEmail(order, user);
+  let pdf;
+  try {
+    pdf = await buildReceiptPdf({
+      number: order._id.toString().slice(-6).toUpperCase(),
+      createdAt: order.createdAt,
+      customerName: user.name,
+      customerEmail: user.email,
+      paymentId: order.paymentId ? String(order.paymentId) : "",
+      address: order.address,
+      items: order.items.map((i) => ({ name: i.name, quantity: i.qty, price: i.price })),
+      total: order.total,
+    });
+  } catch (err) {
+    console.error(`Falha ao gerar o PDF do pedido ${order._id}:`, err.message);
+  }
 
-  await transporter.sendMail({
-    from: `"PixelTech" <${process.env.EMAIL_USER}>`,
+  const { subject, html, text } = buildOrderEmail(order, user, Boolean(pdf));
+  const number = order._id.toString().slice(-6).toUpperCase();
+
+  await sendEmail({
     to: user.email,
     subject,
     html,
     text,
+    attachments: pdf
+      ? [{ name: `comprovante-pixeltech-${number}.pdf`, content: pdf.toString("base64") }]
+      : undefined,
   });
 }
 

@@ -4,12 +4,26 @@ const Product = require("../models/Product");
 const MAX_DISTINCT_ITEMS = 50;
 const MAX_QTY_PER_ITEM = 99;
 
-async function findAnyProduct(productId) {
-  const staticProduct = getProduct(productId);
-  if (staticProduct) return staticProduct;
+// Busca os produtos NO BANCO (é onde o admin edita preço, nome etc.).
+// O catálogo estático (data/catalog) só serve de reserva se o banco ainda estiver
+// vazio (seed não rodou). Se o banco tem produtos e este id não está lá, o produto
+// foi removido pelo admin e não pode mais ser vendido.
+async function findProducts(productIds) {
+  const dbProducts = await Product.find({ id: { $in: productIds } }).lean();
+  const byId = new Map(dbProducts.map((p) => [p.id, p]));
 
-  const dbProduct = await Product.findOne({ id: productId }).lean();
-  return dbProduct || null;
+  const missing = productIds.filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    const bankHasProducts = await Product.exists({});
+    if (!bankHasProducts) {
+      for (const id of missing) {
+        const fallback = getProduct(id);
+        if (fallback) byId.set(id, fallback);
+      }
+    }
+  }
+
+  return byId;
 }
 
 async function buildOrderItems(rawItems) {
@@ -38,6 +52,8 @@ async function buildOrderItems(rawItems) {
     return { error: `O pedido pode ter no máximo ${MAX_DISTINCT_ITEMS} produtos diferentes.` };
   }
 
+  const products = await findProducts([...quantities.keys()]);
+
   const items = [];
   let totalCents = 0;
 
@@ -46,7 +62,7 @@ async function buildOrderItems(rawItems) {
       return { error: `Quantidade total acima do limite para o produto ${productId} (máximo ${MAX_QTY_PER_ITEM}).` };
     }
 
-    const product = await findAnyProduct(productId);
+    const product = products.get(productId);
     if (!product) {
       return { error: `Produto inexistente: ${productId}.` };
     }

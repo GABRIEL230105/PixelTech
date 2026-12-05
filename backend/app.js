@@ -14,6 +14,7 @@ const authRouter = require("./routes/auth");
 const otpRouter = require("./routes/otp");
 const ordersRouter = require("./routes/orders");
 const paymentsRouter = require("./routes/payments");
+const emailVerificationRouter = require("./routes/emailVerification"); // NOVO: código de confirmação por email
 const { notFound, errorHandler } = require("./middleware/errorHandler");
 
 const Lead = require("./models/Lead");
@@ -62,6 +63,7 @@ app.use("/api/auth", authRouter);
 app.use("/api/otp", otpRouter);
 app.use("/api/orders", ordersRouter);
 app.use("/api/payments", paymentsRouter);
+app.use("/api/email", emailVerificationRouter); // NOVO: /enviar-codigo e /verificar-codigo
 
 // Função auxiliar para validar se o usuário logado é o administrador
 async function requireAdmin(req, res) {

@@ -16,11 +16,12 @@ import {
 } from "lucide-react";
 import Logo from "./Logo";
 import { formatBRL } from "../utils/format";
+import { statusInfo, NEXT_ACTION, formatAddress } from "../utils/orderStatus";
 
 const DEFAULT_API_URL = "https://pixeltech-obxa.onrender.com/api";
 const CATEGORIES = ["Áudio", "Periféricos", "Energia", "Acessórios"];
 
-export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
+export default function ConsultaScreen({ onBack, onAuthChange, apiUrl = DEFAULT_API_URL }) {
   const [token, setToken] = useState(() => localStorage.getItem("pixeltech_token") || "");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -34,6 +35,11 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Atualização de status dos pedidos
+  const [statusBusyId, setStatusBusyId] = useState(null);
+  const [statusError, setStatusError] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
 
   // Estados do formulário de produto (criação e edição)
   const [editingProductId, setEditingProductId] = useState(null);
@@ -78,6 +84,7 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
     setUsers([]);
     setProducts([]);
     handleCancelEdit();
+    if (onAuthChange) onAuthChange(null); // avisa o app que não há mais usuário logado
   };
 
   const handleLogin = async (e) => {
@@ -103,11 +110,19 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
       }
 
       localStorage.setItem("pixeltech_token", receivedToken);
-      if (data.user) {
-        localStorage.setItem("pixeltech_user", JSON.stringify(data.user));
-      }
+      localStorage.setItem(
+        "pixeltech_user",
+        JSON.stringify({
+          name: data.name,
+          email: data.email,
+          address: data.address,
+          emailVerified: data.emailVerified,
+          isAdmin: Boolean(data.isAdmin),
+        })
+      );
       setToken(receivedToken);
       setPassword("");
+      if (onAuthChange) onAuthChange(data); // atualiza o nome no topo da loja
     } catch (err) {
       setLoginError(err.message || "Não foi possível conectar ao servidor.");
     } finally {
@@ -154,6 +169,50 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
       carregarDados(token);
     }
   }, [token, apiUrl]);
+
+  // Avança o pedido para a próxima etapa (pago -> separação -> rota de entrega -> entregue)
+  const handleAdvanceOrder = async (order) => {
+    const next = NEXT_ACTION[order.status];
+    if (!next) return;
+
+    setStatusBusyId(order._id);
+    setStatusError("");
+    setStatusNotice("");
+    try {
+      const res = await fetch(`${apiUrl}/orders/${order._id}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: next.to }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        handleLogout();
+        setLoginError(data.error || "Sessão expirada. Entre novamente.");
+        return;
+      }
+
+      if (!res.ok) {
+        // Se outro admin já mudou o pedido, mostra o aviso e atualiza a lista
+        if (res.status === 409) await carregarDados(token);
+        throw new Error(data.error || "Não foi possível atualizar o pedido.");
+      }
+
+      setOrders((prev) => prev.map((o) => (o._id === order._id ? { ...o, status: data.status } : o)));
+      setStatusNotice(
+        data.emailSent
+          ? "Status atualizado e e-mail enviado ao cliente."
+          : "Status atualizado, mas o e-mail NÃO foi enviado ao cliente (veja o log do servidor)."
+      );
+    } catch (err) {
+      setStatusError(err.message);
+    } finally {
+      setStatusBusyId(null);
+    }
+  };
 
   const handleSaveProduct = async (e) => {
     e.preventDefault();
@@ -236,17 +295,6 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
   const formatDate = (dateStr) => {
     if (!dateStr) return "—";
     return new Date(dateStr).toLocaleString("pt-BR");
-  };
-
-  const getStatusStyle = (status = "PENDENTE") => {
-    const normalized = String(status).toUpperCase();
-    if (normalized === "PAGO" || normalized === "APPROVED") {
-      return { backgroundColor: "#DCFCE7", color: "#166534" };
-    }
-    if (normalized === "CANCELADO" || normalized === "CANCELLED") {
-      return { backgroundColor: "#FEE2E2", color: "#991B1B" };
-    }
-    return { backgroundColor: "#FEF3C7", color: "#92400E" };
   };
 
   const inputStyle = {
@@ -451,9 +499,34 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
             </div>
           )}
 
-          {/* ABA DE PEDIDOS */}
+          {/* ABA DE PEDIDOS (com atualização de status) */}
           {!loading && !error && tab === "pedidos" && (
             <div style={{ overflowX: "auto", backgroundColor: "#FFFFFF", borderRadius: "16px", padding: "1rem", boxShadow: "0 4px 20px rgba(0,0,0,0.04)" }}>
+              {statusError && (
+                <div
+                  onClick={() => setStatusError("")}
+                  style={{ backgroundColor: "#FEE2E2", color: "#991B1B", padding: "0.75rem 1rem", borderRadius: "10px", fontWeight: 500, fontSize: "0.88rem", marginBottom: "0.75rem", cursor: "pointer" }}
+                >
+                  {statusError}
+                </div>
+              )}
+              {statusNotice && (
+                <div
+                  onClick={() => setStatusNotice("")}
+                  style={{
+                    backgroundColor: statusNotice.includes("NÃO") ? "#FEF3C7" : "#DCFCE7",
+                    color: statusNotice.includes("NÃO") ? "#92400E" : "#166534",
+                    padding: "0.75rem 1rem",
+                    borderRadius: "10px",
+                    fontWeight: 500,
+                    fontSize: "0.88rem",
+                    marginBottom: "0.75rem",
+                    cursor: "pointer",
+                  }}
+                >
+                  {statusNotice}
+                </div>
+              )}
               {orders.length === 0 ? (
                 <p style={{ padding: "1rem", color: "#71717A" }}>Nenhum pedido registrado ainda.</p>
               ) : (
@@ -465,20 +538,31 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
                       <th style={{ padding: "0.75rem" }}>Itens</th>
                       <th style={{ padding: "0.75rem" }}>Total</th>
                       <th style={{ padding: "0.75rem" }}>Status</th>
+                      <th style={{ padding: "0.75rem" }}>Ação</th>
                       <th style={{ padding: "0.75rem" }}>Data</th>
                     </tr>
                   </thead>
                   <tbody>
                     {orders.map((order) => {
-                      const statusText = order.status || "PENDENTE";
+                      const info = statusInfo(order.status);
+                      const next = NEXT_ACTION[order.status];
+                      const busy = statusBusyId === order._id;
                       const customerLabel =
                         order.user?.name || order.user?.email || order.customerName || order.userEmail || "Cliente";
+                      const addressLabel = formatAddress(order.address);
                       return (
-                        <tr key={order._id || order.id} style={{ borderBottom: "1px solid #F4F4F5" }}>
+                        <tr key={order._id || order.id} style={{ borderBottom: "1px solid #F4F4F5", verticalAlign: "top" }}>
                           <td style={{ padding: "0.75rem", fontFamily: "monospace", fontWeight: 600 }}>
                             #{String(order._id || order.id).slice(-6).toUpperCase()}
                           </td>
-                          <td style={{ padding: "0.75rem" }}>{customerLabel}</td>
+                          <td style={{ padding: "0.75rem" }}>
+                            {customerLabel}
+                            {addressLabel && (
+                              <div style={{ fontSize: "0.75rem", color: "#71717A", marginTop: "0.2rem", maxWidth: "240px" }}>
+                                {addressLabel}
+                              </div>
+                            )}
+                          </td>
                           <td style={{ padding: "0.75rem" }}>
                             {Array.isArray(order.items)
                               ? order.items.map((i) => `${i.qty}x ${i.name}`).join(", ")
@@ -490,15 +574,46 @@ export default function ConsultaScreen({ onBack, apiUrl = DEFAULT_API_URL }) {
                           <td style={{ padding: "0.75rem" }}>
                             <span
                               style={{
-                                ...getStatusStyle(statusText),
+                                backgroundColor: info.bg,
+                                color: info.color,
                                 padding: "0.25rem 0.65rem",
                                 borderRadius: "999px",
                                 fontSize: "0.75rem",
                                 fontWeight: 700,
+                                whiteSpace: "nowrap",
                               }}
                             >
-                              {statusText.toUpperCase()}
+                              {info.label.toUpperCase()}
                             </span>
+                          </td>
+                          <td style={{ padding: "0.75rem" }}>
+                            {next ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleAdvanceOrder(order)}
+                                style={{
+                                  backgroundColor: "#635BFF",
+                                  color: "#FFFFFF",
+                                  border: "none",
+                                  borderRadius: "8px",
+                                  padding: "0.45rem 0.8rem",
+                                  fontSize: "0.8rem",
+                                  fontWeight: 600,
+                                  cursor: busy ? "not-allowed" : "pointer",
+                                  opacity: busy ? 0.7 : 1,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {busy ? "Salvando..." : next.label}
+                              </button>
+                            ) : order.status === "entregue" ? (
+                              <span style={{ color: "#065F46", fontSize: "0.8rem", fontWeight: 600 }}>Concluído</span>
+                            ) : order.status === "pendente" ? (
+                              <span style={{ color: "#92400E", fontSize: "0.8rem" }}>Aguardando pagamento</span>
+                            ) : (
+                              <span style={{ color: "#A1A1AA" }}>—</span>
+                            )}
                           </td>
                           <td style={{ padding: "0.75rem", color: "#52525B" }}>
                             {formatDate(order.createdAt || order.date)}

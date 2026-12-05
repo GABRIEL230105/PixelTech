@@ -38,9 +38,12 @@ const orderSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+    // Fluxo: pendente -> pago -> separacao -> rota_entrega -> entregue  (ou cancelado)
+    // "enviado" é o valor antigo; continua aceito para não quebrar pedidos já salvos
+    // (a tela trata "enviado" como "rota de entrega").
     status: {
       type: String,
-      enum: ["pendente", "pago", "enviado", "entregue", "cancelado"],
+      enum: ["pendente", "pago", "separacao", "rota_entrega", "enviado", "entregue", "cancelado"],
       default: "pendente",
     },
     // Guarda o id do pagamento no Mercado Pago, pra bater com o webhook depois

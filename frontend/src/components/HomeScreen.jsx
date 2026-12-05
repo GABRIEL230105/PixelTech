@@ -7,6 +7,9 @@ import {
   X,
   ClipboardList,
   Package,
+  User as UserIcon,
+  Truck,
+  LogOut,
 } from "lucide-react";
 import Logo from "./Logo";
 import { PRODUCTS } from "../data/products";
@@ -15,10 +18,29 @@ import { formatBRL } from "../utils/format";
 const DEFAULT_API_URL = "https://pixeltech-obxa.onrender.com/api";
 const STATIC_ICON_BY_ID = new Map(PRODUCTS.map((item) => [item.id, item.icon]));
 
+const pillStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: "0.35rem",
+  backgroundColor: "transparent",
+  border: "1px solid #E4E4E7",
+  borderRadius: "999px",
+  padding: "0.45rem 0.85rem",
+  fontSize: "0.82rem",
+  fontWeight: 600,
+  color: "#1C1B22",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+};
+
 export default function HomeScreen({
   cartCount,
   onOpenCart,
   onOpenConsulta,
+  onOpenLogin,
+  onOpenMyOrders,
+  onLogout,
+  user,
   onAdd,
   apiUrl = DEFAULT_API_URL,
 }) {
@@ -30,6 +52,7 @@ export default function HomeScreen({
   const [usingDb, setUsingDb] = useState(false);
 
   const categories = ["Tudo", "Áudio", "Periféricos", "Energia", "Acessórios"];
+  const firstName = user ? String(user.name || "").trim().split(" ")[0] || "cliente" : "";
 
   // Carrega o catálogo completo do MongoDB (os 80 iniciais + novos cadastrados pelo admin)
   useEffect(() => {
@@ -106,26 +129,63 @@ export default function HomeScreen({
             <span className="brand-name">PixelTech</span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-            <button
-              onClick={() => onOpenConsulta && onOpenConsulta()}
-              title="Painel Administrativo (Pedidos, Produtos, Leads e Clientes)"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                backgroundColor: "transparent",
-                border: "1px solid #E4E4E7",
-                borderRadius: "999px",
-                padding: "0.45rem 0.85rem",
-                fontSize: "0.82rem",
-                fontWeight: 600,
-                color: "#1C1B22",
-                cursor: "pointer",
-              }}
-            >
-              <ClipboardList size={16} />
-              <span>Administrador</span>
-            </button>
+            {/* Visitante: botão de entrar / criar conta */}
+            {!user && (
+              <button onClick={() => onOpenLogin && onOpenLogin()} title="Entrar ou criar conta" style={pillStyle}>
+                <UserIcon size={16} />
+                <span>Entrar / Criar conta</span>
+              </button>
+            )}
+
+            {/* Logado: nome + (acompanhar pedidos | painel admin) + sair */}
+            {user && (
+              <>
+                <span
+                  title={user.email}
+                  style={{
+                    fontSize: "0.85rem",
+                    fontWeight: 600,
+                    color: "#1C1B22",
+                    maxWidth: "130px",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Olá, {firstName}
+                </span>
+
+                {user.isAdmin ? (
+                  <button
+                    onClick={() => onOpenConsulta && onOpenConsulta()}
+                    title="Painel Administrativo (Pedidos, Produtos, Leads e Clientes)"
+                    style={pillStyle}
+                  >
+                    <ClipboardList size={16} />
+                    <span>Painel admin</span>
+                  </button>
+                ) : (
+                  <button
+                    className="icon-btn"
+                    onClick={() => onOpenMyOrders && onOpenMyOrders()}
+                    aria-label="Acompanhar meus pedidos"
+                    title="Acompanhar meus pedidos"
+                  >
+                    <Truck size={20} />
+                  </button>
+                )}
+
+                <button
+                  className="icon-btn"
+                  onClick={() => onLogout && onLogout()}
+                  aria-label="Sair da conta"
+                  title="Sair da conta"
+                >
+                  <LogOut size={18} />
+                </button>
+              </>
+            )}
+
             <button className="icon-btn cart-btn" onClick={onOpenCart} aria-label="Carrinho">
               <ShoppingCart size={20} />
               {cartCount > 0 && <span className="badge">{cartCount}</span>}
