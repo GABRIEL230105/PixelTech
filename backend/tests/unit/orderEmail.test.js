@@ -1,3 +1,5 @@
+jest.mock("pdfkit", () => jest.fn());
+
 // Conteúdo do e-mail de confirmação do pedido (não envia nada, só monta o texto).
 const { buildOrderEmail } = require("../../utils/sendOrderEmail");
 
